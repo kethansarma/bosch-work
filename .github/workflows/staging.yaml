@@ -1,0 +1,41 @@
+name: Staging Pipeline
+
+on:
+  push:
+    branches: staging
+
+env:
+  AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+  AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v3
+      
+      - name: Setup Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.10'
+      
+      - name: Install dependencies
+        run: |
+          pip install uv
+          uv sync
+      
+      - name: Pull DVC data
+        run: |
+          dvc pull
+      
+      - name: Reproduce pipeline (validation)
+        run: |
+          dvc repro
+      
+      - name: Validate All (data + contracts + performance)
+        run: |
+          python src/data/validate.py --env staging --all
+      
+      - name: Show metrics
+        run: |
+          dvc metrics show

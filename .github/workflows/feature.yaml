@@ -27,7 +27,15 @@ jobs:
       - name: Pull DVC data (sample)
         run: |
           dvc pull
-      
-      - name: Run Dev Pipeline
+
+      - name: Validate Data & Contracts
         run: |
-          dvc exp run --name ${{GITHUB_SHA}} 
+          python src/data/validate.py --env dev
+      
+      - name: Run Experiment (without applying)
+        run: |
+          dvc exp run --name exp-${{ github.sha }} --temp --pull
+      
+      - name: Push experiment to remote
+        run: |
+          dvc exp push origin exp-${{ github.sha }} 

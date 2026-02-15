@@ -27,6 +27,41 @@ jobs:
         run: |
           dvc pull
       
-      - name: Run Dev Pipeline
+      - name: Pull all experiments from remote
         run: |
-          dvc exp run --name ${{GITHUB_SHA}} -S active_env=dev
+          dvc exp pull origin
+      
+      - name: Apply best experiment
+        run: |
+          # Get best experiment by lowest final_val_loss (skip header, get first data row)
+          BEST_EXP=$(dvc exp show --csv --sort-by final_val_loss --sort-order asc | head -n 2 | tail -n 1 | cut -d ',' -f 1)
+          if [ -n "$BEST_EXP" ] && [ "$BEST_EXP" != "Experiment" ]; then
+            echo "Applying best experiment: $BEST_EXP (lowest final_val_loss)"
+            # Apply best exp to get its params (batch_size, epochs, learning_rate)
+            dvc exp apply "$BEST_EXP"
+            # Re-run with dev's fixed data_sample and validation_split, but keep best exp's other params
+            dvc exp run --name exp-${{ github.sha }} \
+              -S environments.dev.data_sample=1.0 \
+              -S environments.dev.validation_split=0.2
+          else
+            echo "No experiments found, running new experiment with dev defaults"
+            dvc exp run --name exp-${{ github.sha }} \
+              -S environments.dev.data_sample=1.0 \
+              -S environments.dev.validation_split=0.2
+          fi
+      
+      - name: Push DVC changes
+        run: |
+          dvc push
+          dvc exp push origin exp-${{ github.sha }}
+      
+      - name: Validate Data & Contracts
+        run: |
+          python src/data/validate.py --env dev --contracts
+      
+      - name: Commit applied experiment
+        uses: stefanzweifel/git-auto-commit-action@v5
+        with:
+          commit_message: "Apply best experiment from feature branch"
+          commit_user_name: github-actions[bot]
+          commit_user_email: github-actions[bot]@users.noreply.github.com
