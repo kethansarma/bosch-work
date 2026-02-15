@@ -113,6 +113,235 @@ def validate_minimum_samples(labels: np.ndarray, min_samples_per_class: int = 2)
     return ValidationResult(passed=True, message=f"All classes have >= {min_samples_per_class} samples")
 
 
+# =============================================================================
+# Statistical Validation
+# =============================================================================
+
+def validate_mean_std(data: np.ndarray, expected_mean: float, expected_std: float, 
+                      tolerance: float = 0.3, name: str = "Data") -> ValidationResult:
+    """Validate that data has expected mean and std within tolerance."""
+    actual_mean = np.mean(data)
+    actual_std = np.std(data)
+    
+    mean_diff = abs(actual_mean - expected_mean)
+    std_diff = abs(actual_std - expected_std)
+    
+    if mean_diff > tolerance or std_diff > tolerance:
+        return ValidationResult(
+            passed=False,
+            message=f"{name} statistics out of range: mean={actual_mean:.4f} (exp={expected_mean}), std={actual_std:.4f} (exp={expected_std})",
+            details={"actual_mean": float(actual_mean), "actual_std": float(actual_std)}
+        )
+    return ValidationResult(
+        passed=True,
+        message=f"{name} statistics valid: mean={actual_mean:.4f}, std={actual_std:.4f}",
+        details={"actual_mean": float(actual_mean), "actual_std": float(actual_std)}
+    )
+
+
+def validate_distribution_shift(current_data: np.ndarray, baseline_data: np.ndarray,
+                                 threshold: float = 0.1, name: str = "Data") -> ValidationResult:
+    """
+    Detect distribution shift using KS test.
+    
+    Args:
+        current_data: Current data sample (flattened)
+        baseline_data: Baseline data sample (flattened)
+        threshold: p-value threshold below which shift is detected
+    """
+    from scipy import stats
+    
+    # Flatten and sample for efficiency
+    current_flat = current_data.flatten()
+    baseline_flat = baseline_data.flatten()
+    
+    # Sample if too large
+    max_samples = 10000
+    if len(current_flat) > max_samples:
+        current_flat = np.random.choice(current_flat, max_samples, replace=False)
+    if len(baseline_flat) > max_samples:
+        baseline_flat = np.random.choice(baseline_flat, max_samples, replace=False)
+    
+    ks_stat, p_value = stats.ks_2samp(current_flat, baseline_flat)
+    
+    if p_value < threshold:
+        return ValidationResult(
+            passed=False,
+            message=f"{name} distribution shift detected: KS={ks_stat:.4f}, p={p_value:.4f}",
+            details={"ks_statistic": float(ks_stat), "p_value": float(p_value)}
+        )
+    return ValidationResult(
+        passed=True,
+        message=f"{name} distribution stable: KS={ks_stat:.4f}, p={p_value:.4f}",
+        details={"ks_statistic": float(ks_stat), "p_value": float(p_value)}
+    )
+
+
+def validate_outliers(data: np.ndarray, z_threshold: float = 3.0, 
+                      max_outlier_ratio: float = 0.05, name: str = "Data") -> ValidationResult:
+    """
+    Check for excessive outliers using z-score method.
+    
+    Args:
+        data: Input data array
+        z_threshold: Z-score threshold for outlier detection
+        max_outlier_ratio: Maximum allowed ratio of outliers
+    """
+    flat_data = data.flatten()
+    mean, std = np.mean(flat_data), np.std(flat_data)
+    
+    if std == 0:
+        return ValidationResult(passed=True, message=f"{name} has zero variance (no outliers)")
+    
+    z_scores = np.abs((flat_data - mean) / std)
+    outlier_count = np.sum(z_scores > z_threshold)
+    outlier_ratio = outlier_count / len(flat_data)
+    
+    if outlier_ratio > max_outlier_ratio:
+        return ValidationResult(
+            passed=False,
+            message=f"{name} has too many outliers: {outlier_ratio:.2%} > {max_outlier_ratio:.2%}",
+            details={"outlier_count": int(outlier_count), "outlier_ratio": float(outlier_ratio)}
+        )
+    return ValidationResult(
+        passed=True,
+        message=f"{name} outliers acceptable: {outlier_ratio:.2%}",
+        details={"outlier_count": int(outlier_count), "outlier_ratio": float(outlier_ratio)}
+    )
+
+
+def validate_correlation(data1: np.ndarray, data2: np.ndarray, 
+                         min_correlation: float = 0.0, name: str = "Features") -> ValidationResult:
+    """
+    Validate correlation between two data arrays (e.g., left/right iris).
+    
+    Args:
+        data1, data2: Data arrays to compare
+        min_correlation: Minimum expected correlation
+    """
+    flat1 = data1.flatten()
+    flat2 = data2.flatten()
+    
+    # Sample for efficiency
+    max_samples = 10000
+    if len(flat1) > max_samples:
+        indices = np.random.choice(len(flat1), max_samples, replace=False)
+        flat1, flat2 = flat1[indices], flat2[indices]
+    
+    correlation = np.corrcoef(flat1, flat2)[0, 1]
+    
+    if correlation < min_correlation:
+        return ValidationResult(
+            passed=False,
+            message=f"{name} correlation too low: {correlation:.4f} < {min_correlation}",
+            details={"correlation": float(correlation)}
+        )
+    return ValidationResult(
+        passed=True,
+        message=f"{name} correlation valid: {correlation:.4f}",
+        details={"correlation": float(correlation)}
+    )
+
+
+def validate_entropy(labels: np.ndarray, min_entropy_ratio: float = 0.5) -> ValidationResult:
+    """
+    Validate label entropy (measure of class diversity).
+    
+    Args:
+        labels: Class labels
+        min_entropy_ratio: Minimum entropy as ratio of max possible entropy
+    """
+    unique, counts = np.unique(labels, return_counts=True)
+    probs = counts / counts.sum()
+    
+    entropy = -np.sum(probs * np.log2(probs + 1e-10))
+    max_entropy = np.log2(len(unique))
+    entropy_ratio = entropy / max_entropy if max_entropy > 0 else 0
+    
+    if entropy_ratio < min_entropy_ratio:
+        return ValidationResult(
+            passed=False,
+            message=f"Label entropy too low: {entropy_ratio:.4f} < {min_entropy_ratio}",
+            details={"entropy": float(entropy), "max_entropy": float(max_entropy), "ratio": float(entropy_ratio)}
+        )
+    return ValidationResult(
+        passed=True,
+        message=f"Label entropy valid: {entropy_ratio:.4f}",
+        details={"entropy": float(entropy), "max_entropy": float(max_entropy), "ratio": float(entropy_ratio)}
+    )
+
+
+def run_statistical_validation(env: str = "dev") -> bool:
+    """
+    Run statistical validation checks.
+    
+    Args:
+        env: Environment name
+    
+    Returns:
+        bool: True if all statistical checks pass
+    """
+    print(f"\n{'='*50}")
+    print(f"Running Statistical Validation for: {env}")
+    print('='*50)
+    
+    config = BiometricConfig()
+    all_passed = True
+    
+    if not os.path.exists(config.features_path):
+        print(f"⚠ Features file not found: {config.features_path}")
+        return True
+    
+    try:
+        with open(config.features_path, 'rb') as f:
+            features_data = pickle.load(f)
+        
+        features_dict = features_data.get('features', features_data)
+        
+        fingerprints = features_dict.get('fingerprints')
+        left_iris = features_dict.get('left_iris')
+        right_iris = features_dict.get('right_iris')
+        labels = features_dict.get('labels')
+        
+    except Exception as e:
+        print(f"✗ Failed to load features: {e}")
+        return False
+    
+    validations = []
+    
+    # Statistical checks for each modality
+    if fingerprints is not None:
+        validations.extend([
+            ("Fingerprint Mean/Std", lambda: validate_mean_std(fingerprints, 0.5, 0.25, tolerance=0.3, name="Fingerprints")),
+            ("Fingerprint Outliers", lambda: validate_outliers(fingerprints, name="Fingerprints")),
+        ])
+    
+    if left_iris is not None and right_iris is not None:
+        validations.extend([
+            ("Left Iris Mean/Std", lambda: validate_mean_std(left_iris, 0.5, 0.25, tolerance=0.3, name="Left Iris")),
+            ("Right Iris Mean/Std", lambda: validate_mean_std(right_iris, 0.5, 0.25, tolerance=0.3, name="Right Iris")),
+            ("Iris Correlation", lambda: validate_correlation(left_iris, right_iris, min_correlation=-0.5, name="Left/Right Iris")),
+        ])
+    
+    if labels is not None:
+        validations.append(
+            ("Label Entropy", lambda: validate_entropy(labels, min_entropy_ratio=0.5))
+        )
+    
+    # Run all statistical validations
+    for name, check_fn in validations:
+        try:
+            result = check_fn()
+            status = "✓" if result.passed else "✗"
+            print(f"  {status} {name}: {result.message}")
+            all_passed = all_passed and result.passed
+        except Exception as e:
+            print(f"  ✗ {name}: ERROR - {e}")
+            all_passed = False
+    
+    return all_passed
+
+
 def run_validation(env: str) -> bool:
     """
     Run all data validation checks for a given environment.
@@ -555,7 +784,8 @@ if __name__ == '__main__':
     import argparse
     
     parser = argparse.ArgumentParser(description='Run data validation')
-    parser.add_argument('--env', default='dev', help='Environment name')
+    parser.add_argument('--data', action='store_true', help='Run data quality validation')
+    parser.add_argument('--statistical', action='store_true', help='Run statistical validation')
     parser.add_argument('--contracts', action='store_true', help='Run contract validation')
     parser.add_argument('--performance', action='store_true', help='Run performance tests')
     parser.add_argument('--all', action='store_true', help='Run all validations')
@@ -564,8 +794,11 @@ if __name__ == '__main__':
     
     results = []
     
-    if args.all or not (args.contracts or args.performance):
-        results.append(("Data Quality", run_validation(args.env)))
+    if args.all or args.data:
+        results.append(("Data Quality", run_validation()))
+    
+    if args.all or args.statistical:
+        results.append(("Statistical", run_statistical_validation()))
     
     if args.all or args.contracts:
         results.append(("Contracts", validate_all_contracts()))

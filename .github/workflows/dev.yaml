@@ -50,14 +50,18 @@ jobs:
               -S environments.dev.validation_split=0.2
           fi
       
+      - name: Validate Data (Quality + Statistical)
+        run: |
+          python src/data/validate.py --data --contracts --statistical
+      
+      - name: Validate Pipeline Components
+        run: |
+          python pipelines/validate.py --all
+      
       - name: Push DVC changes
         run: |
           dvc push
           dvc exp push origin exp-${{ github.sha }}
-      
-      - name: Validate Data & Contracts
-        run: |
-          python src/data/validate.py --env dev --contracts
       
       - name: Commit applied experiment
         uses: stefanzweifel/git-auto-commit-action@v5

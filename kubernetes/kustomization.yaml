@@ -1,0 +1,33 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: biometric-staging
+
+resources:
+  # Base resources
+  - base/namespace.yaml
+  - base/configmap.yaml
+  - base/service.yaml
+  - base/service-shadow.yaml
+  - base/deployment-primary.yaml
+  - base/deployment-shadow.yaml
+  
+  # NGINX Ingress for traffic routing and mirroring
+  - nginx/ingress.yaml
+  - nginx/configmap.yaml
+  
+  # Monitoring
+  - monitoring/servicemonitor.yaml
+  - monitoring/shadow-comparison-dashboard.yaml
+  
+  # Autoscaling
+  - hpa.yaml
+
+commonLabels:
+  app: biometric-recognition
+  environment: staging
+
+images:
+  - name: biometric-recognition
+    newName: ${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/biometric-recognition
+    newTag: latest

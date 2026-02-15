@@ -28,9 +28,9 @@ jobs:
         run: |
           dvc pull
 
-      - name: Validate Data & Contracts
+      - name: Validate Data
         run: |
-          python src/data/validate.py --env dev
+          python src/data/validate.py --data
       
       - name: Run Experiment (without applying)
         run: |

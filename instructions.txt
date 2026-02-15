@@ -38,3 +38,7 @@ python entry.py --stage train --env prod
 # With CLI parameter overrides
 python entry.py --stage train --epochs 100 --batch-size 32
 python entry.py --stage train --env dev --learning-rate 0.0001
+
+
+dvc push - pushes data/model artifacts to DVC remote
+dvc exp push origin - pushes the experiment metadata to Git remote

@@ -1,0 +1,46 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nginx-custom-config
+  namespace: biometric-staging
+data:
+  # Custom NGINX configuration for traffic mirroring
+  custom-headers.conf: |
+    # Add headers to identify mirrored requests
+    map $http_x_mirror_request $is_mirror {
+        default 0;
+        "true"  1;
+    }
+  
+  mirror-location.conf: |
+    # Mirror location for shadow traffic
+    location = /mirror {
+        internal;
+        proxy_pass http://biometric-service-shadow.biometric-staging.svc.cluster.local$request_uri;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Mirror-Request "true";
+        proxy_set_header X-Original-URI $request_uri;
+        
+        # Fire and forget - don't wait for response
+        proxy_connect_timeout 5s;
+        proxy_send_timeout 30s;
+        proxy_read_timeout 30s;
+        
+        # Don't pass client abort to backend
+        proxy_ignore_client_abort on;
+    }
+
+  upstream-config.conf: |
+    # Primary upstream
+    upstream biometric_primary {
+        server biometric-service.biometric-staging.svc.cluster.local:80;
+        keepalive 32;
+    }
+    
+    # Shadow upstream for mirrored traffic
+    upstream biometric_shadow {
+        server biometric-service-shadow.biometric-staging.svc.cluster.local:80;
+        keepalive 16;
+    }

@@ -7,35 +7,216 @@ on:
 env:
   AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
   AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+  AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+  AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+  ECR_REPOSITORY: biometric-recognition
+  EKS_CLUSTER_NAME: ${{ vars.EKS_CLUSTER_NAME || 'biometric-staging-cluster' }}
+  KUBE_NAMESPACE: biometric-staging
 
 jobs:
-  ci:
+  build-and-push:
+    needs: ci
     runs-on: ubuntu-latest
+    outputs:
+      image_tag: ${{ steps.build-image.outputs.image_tag }}
     steps:
       - uses: actions/checkout@v3
-      
-      - name: Setup Python
-        uses: actions/setup-python@v4
+
+      - name: Pull DVC data (models)
+        run: |
+          pip install dvc[s3]
+          dvc pull models/
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
         with:
-          python-version: '3.10'
-      
-      - name: Install dependencies
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Create ECR repository if not exists
         run: |
-          pip install uv
-          uv sync
-      
-      - name: Pull DVC data
+          aws ecr describe-repositories --repository-names ${{ env.ECR_REPOSITORY }} || \
+          aws ecr create-repository \
+            --repository-name ${{ env.ECR_REPOSITORY }} \
+            --image-scanning-configuration scanOnPush=true \
+            --encryption-configuration encryptionType=AES256
+
+      - name: Build, tag, and push Docker image
+        id: build-image
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          IMAGE_TAG: ${{ github.sha }}
         run: |
-          dvc pull
-      
-      - name: Reproduce pipeline (validation)
+          # Build Docker image with model and preprocessing scripts
+          docker build \
+            --build-arg BUILD_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ") \
+            --build-arg VERSION=${{ github.sha }} \
+            -t $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG \
+            -t $ECR_REGISTRY/$ECR_REPOSITORY:staging-latest \
+            -f Dockerfile .
+          
+          # Push images to ECR
+          docker push $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG
+          docker push $ECR_REGISTRY/$ECR_REPOSITORY:staging-latest
+          
+          # Output the image tag for deployment
+          echo "image_tag=$IMAGE_TAG" >> $GITHUB_OUTPUT
+          echo "Image pushed: $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
+
+      - name: Run Trivy vulnerability scanner
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: '${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:${{ github.sha }}'
+          format: 'sarif'
+          output: 'trivy-results.sarif'
+          severity: 'CRITICAL,HIGH'
+
+      - name: Upload Trivy scan results
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: 'trivy-results.sarif'
+
+  deploy-shadow:
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - uses: actions/checkout@v3
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Setup kubectl
+        uses: azure/setup-kubectl@v3
+        with:
+          version: 'v1.28.0'
+
+      - name: Configure kubectl for EKS
         run: |
-          dvc repro
-      
-      - name: Validate All (data + contracts + performance)
+          aws eks update-kubeconfig \
+            --region ${{ env.AWS_REGION }} \
+            --name ${{ env.EKS_CLUSTER_NAME }}
+
+      - name: Install Kustomize
         run: |
-          python src/data/validate.py --env staging --all
-      
-      - name: Show metrics
+          curl -s "https://raw.githubusercontent.com/kubernetes-sigs/kustomize/master/hack/install_kustomize.sh" | bash
+          sudo mv kustomize /usr/local/bin/
+
+      - name: Update Kubernetes manifests with image tags
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          IMAGE_TAG: ${{ needs.build-and-push.outputs.image_tag }}
         run: |
-          dvc metrics show
+          cd kubernetes
+          
+          # Replace placeholder variables in manifests
+          find . -type f -name "*.yaml" -exec sed -i \
+            -e "s|\${AWS_ACCOUNT_ID}|${{ env.AWS_ACCOUNT_ID }}|g" \
+            -e "s|\${AWS_REGION}|${{ env.AWS_REGION }}|g" \
+            -e "s|\${IMAGE_TAG}|$IMAGE_TAG|g" \
+            -e "s|\${SHADOW_IMAGE_TAG}|$IMAGE_TAG|g" \
+            {} \;
+          
+          # Update kustomization.yaml with correct image
+          cat > kustomization-patch.yaml << EOF
+          images:
+            - name: biometric-recognition
+              newName: $ECR_REGISTRY/${{ env.ECR_REPOSITORY }}
+              newTag: $IMAGE_TAG
+          EOF
+
+      - name: Create namespace if not exists
+        run: |
+          kubectl create namespace ${{ env.KUBE_NAMESPACE }} --dry-run=client -o yaml | kubectl apply -f -
+
+      - name: Apply Kubernetes manifests with Kustomize
+        run: |
+          cd kubernetes
+          kustomize build . | kubectl apply -f -
+
+      - name: Wait for primary Deployment rollout
+        run: |
+          kubectl rollout status deployment/biometric-primary \
+            -n ${{ env.KUBE_NAMESPACE }} \
+            --timeout=300s
+
+      - name: Wait for shadow Deployment rollout
+        run: |
+          kubectl rollout status deployment/biometric-shadow \
+            -n ${{ env.KUBE_NAMESPACE }} \
+            --timeout=300s
+
+      - name: Verify NGINX Ingress and traffic mirroring
+        run: |
+          echo "Verifying NGINX Ingress configuration..."
+          kubectl get ingress biometric-ingress \
+            -n ${{ env.KUBE_NAMESPACE }} -o yaml
+          
+          echo ""
+          echo "Shadow Deployment pods:"
+          kubectl get pods -n ${{ env.KUBE_NAMESPACE }} -l version=shadow
+          
+          echo ""
+          echo "Primary Deployment pods:"
+          kubectl get pods -n ${{ env.KUBE_NAMESPACE }} -l version=primary
+          
+          echo ""
+          echo "HPA status:"
+          kubectl get hpa -n ${{ env.KUBE_NAMESPACE }}
+
+      - name: Run smoke tests
+        run: |
+          # Get the service endpoint
+          SERVICE_IP=$(kubectl get svc biometric-service \
+            -n ${{ env.KUBE_NAMESPACE }} \
+            -o jsonpath='{.spec.clusterIP}')
+          
+          # Run health check through kubectl port-forward
+          kubectl port-forward svc/biometric-service 8080:80 \
+            -n ${{ env.KUBE_NAMESPACE }} &
+          PF_PID=$!
+          sleep 5
+          
+          # Test health endpoint
+          curl -f http://localhost:8080/health || exit 1
+          
+          # Test readiness endpoint
+          curl -f http://localhost:8080/ready || exit 1
+          
+          kill $PF_PID || true
+          echo "Smoke tests passed!"
+
+      - name: Post deployment summary
+        run: |
+          echo "## Deployment Summary" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "| Component | Status |" >> $GITHUB_STEP_SUMMARY
+          echo "|-----------|--------|" >> $GITHUB_STEP_SUMMARY
+          echo "| Primary Deployment | ✅ Deployed (2 replicas, HPA enabled) |" >> $GITHUB_STEP_SUMMARY
+          echo "| Shadow Deployment | ✅ Deployed (1 replica) |" >> $GITHUB_STEP_SUMMARY
+          echo "| NGINX Ingress | ✅ Configured |" >> $GITHUB_STEP_SUMMARY
+          echo "| Traffic Mirroring | ✅ Enabled via NGINX |" >> $GITHUB_STEP_SUMMARY
+          echo "| OCI Image Tag | \`${{ needs.build-and-push.outputs.image_tag }}\` |" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "### Traffic Flow" >> $GITHUB_STEP_SUMMARY
+          echo "- All production traffic → Primary Deployment (via NGINX Ingress)" >> $GITHUB_STEP_SUMMARY
+          echo "- Mirrored traffic → Shadow Deployment (fire-and-forget)" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "### Auto-Scaling" >> $GITHUB_STEP_SUMMARY
+          echo "- **Primary**: HPA scales 2→10 replicas based on CPU (70%) / Memory (80%)" >> $GITHUB_STEP_SUMMARY
+          echo "- **Shadow**: Fixed at 1 replica for testing" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY

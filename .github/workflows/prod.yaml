@@ -1,0 +1,143 @@
+name: Production Pipeline
+
+on:
+  push:
+    branches: [main, master]
+
+env:
+  AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+  AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+  AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+  AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+  ECR_REPOSITORY: biometric-recognition
+  EKS_CLUSTER_NAME: ${{ vars.EKS_CLUSTER_NAME || 'biometric-prod-cluster' }}
+  KUBE_NAMESPACE: biometric-prod
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v3
+
+      - name: Pull DVC data (models)
+        run: |
+          pip install dvc[s3]
+          dvc pull models/
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Create ECR repository if not exists
+        run: |
+          aws ecr describe-repositories --repository-names ${{ env.ECR_REPOSITORY }} || \
+          aws ecr create-repository \
+            --repository-name ${{ env.ECR_REPOSITORY }} \
+            --image-scanning-configuration scanOnPush=true \
+            --encryption-configuration encryptionType=AES256
+
+      - name: Build, tag, and push Docker image
+        id: build-image
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          docker build \
+            --build-arg BUILD_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ") \
+            --build-arg VERSION=${{ github.sha }} \
+            -t $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG \
+            -t $ECR_REGISTRY/$ECR_REPOSITORY:prod-latest \
+            -f Dockerfile .
+          docker push $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG
+          docker push $ECR_REGISTRY/$ECR_REPOSITORY:prod-latest
+          echo "image_tag=$IMAGE_TAG" >> $GITHUB_OUTPUT
+
+  deploy:
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v3
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Setup kubectl
+        uses: azure/setup-kubectl@v3
+        with:
+          version: 'v1.28.0'
+
+      - name: Configure kubectl for EKS
+        run: |
+          aws eks update-kubeconfig \
+            --region ${{ env.AWS_REGION }} \
+            --name ${{ env.EKS_CLUSTER_NAME }}
+
+      - name: Install Kustomize
+        run: |
+          curl -s "https://raw.githubusercontent.com/kubernetes-sigs/kustomize/master/hack/install_kustomize.sh" | bash
+          sudo mv kustomize /usr/local/bin/
+
+      - name: Update Kubernetes manifests for production
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          IMAGE_TAG: ${{ needs.build-and-push.outputs.image_tag }}
+        run: |
+          cd kubernetes
+          # Replace placeholder variables in manifests
+          find . -type f -name "*.yaml" -exec sed -i \
+            -e "s|\${AWS_ACCOUNT_ID}|${{ env.AWS_ACCOUNT_ID }}|g" \
+            -e "s|\${AWS_REGION}|${{ env.AWS_REGION }}|g" \
+            -e "s|\${IMAGE_TAG}|$IMAGE_TAG|g" \
+            -e "s|\${SHADOW_IMAGE_TAG}|$IMAGE_TAG|g" \
+            {} \;
+          # Patch shadow deployment to zero replicas
+          sed -i 's/\(kind: Deployment\nmetadata:\n  name: biometric-shadow[\s\S]*replicas:\) [0-9]\+/\1 0/' base/deployment-shadow.yaml
+          # Patch primary deployment to use new image
+          sed -i 's/\(kind: Deployment\nmetadata:\n  name: biometric-primary[\s\S]*image:.*:\).*/\1'$IMAGE_TAG'/' base/deployment-primary.yaml
+
+      - name: Apply Kubernetes manifests with Kustomize
+        run: |
+          cd kubernetes
+          kustomize build . | kubectl apply -f -
+
+      - name: Wait for primary deployment rollout
+        run: |
+          kubectl rollout status deployment/biometric-primary \
+            -n ${{ env.KUBE_NAMESPACE }} \
+            --timeout=300s
+
+      - name: Ensure shadow deployment is scaled to zero
+        run: |
+          kubectl scale deployment/biometric-shadow --replicas=0 -n ${{ env.KUBE_NAMESPACE }}
+
+      - name: Post deployment summary
+        run: |
+          echo "## Production Deployment Summary" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "| Component | Status |" >> $GITHUB_STEP_SUMMARY
+          echo "|-----------|--------|" >> $GITHUB_STEP_SUMMARY
+          echo "| Primary Deployment | ✅ Deployed |" >> $GITHUB_STEP_SUMMARY
+          echo "| Shadow Deployment | ⏹️ Scaled to zero |" >> $GITHUB_STEP_SUMMARY
+          echo "| Image Tag | \`${{ needs.build-and-push.outputs.image_tag }}\` |" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "### Traffic Flow" >> $GITHUB_STEP_SUMMARY
+          echo "- All production traffic → Primary deployment" >> $GITHUB_STEP_SUMMARY
+          echo "- Shadow deployment is now inactive (0 replicas)" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "### Monitoring" >> $GITHUB_STEP_SUMMARY

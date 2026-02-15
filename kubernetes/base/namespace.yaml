@@ -1,0 +1,8 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: biometric-staging
+  labels:
+    app: biometric-recognition
+    environment: staging
+    istio-injection: enabled
