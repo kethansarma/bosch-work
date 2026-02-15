@@ -315,7 +315,8 @@ def run_evaluate(config: BiometricConfig) -> dict:
     evaluation_metrics = run_full_evaluation(
         model_path=model_path,
         features_path=config.features_path,
-        output_dir='reports'
+        output_dir='reports',
+        data_sample=config.data_sample
     )
     
     return evaluation_metrics

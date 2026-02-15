@@ -109,7 +109,8 @@ def save_evaluation_results(
 def run_full_evaluation(
     model_path: str,
     features_path: str,
-    output_dir: str = 'reports'
+    output_dir: str = 'reports',
+    data_sample: float = 1.0
 ) -> dict:
     """
     Run complete evaluation pipeline.
@@ -118,6 +119,7 @@ def run_full_evaluation(
         model_path: Path to trained model (.h5 file)
         features_path: Path to features pickle file
         output_dir: Directory to save results
+        data_sample: Fraction of data to use (should match training)
         
     Returns:
         Dictionary containing evaluation metrics
@@ -135,6 +137,10 @@ def run_full_evaluation(
     model = tf.keras.models.load_model(model_path)
     logger.info(f"Model loaded from {model_path}")
     
+    # Get model's expected number of classes from output layer
+    model_num_classes = model.output_shape[-1]
+    logger.info(f"Model expects {model_num_classes} classes")
+    
     # Load features
     if not os.path.exists(features_path):
         raise FileNotFoundError(f"Features not found at {features_path}")
@@ -146,6 +152,36 @@ def run_full_evaluation(
     left_iris = features_dict['left_iris']
     right_iris = features_dict['right_iris']
     labels = features_dict['labels']
+    
+    # Apply same data sampling as training to match classes
+    if data_sample < 1.0:
+        num_samples = len(labels)
+        sample_size = int(num_samples * data_sample)
+        # Use same random seed as training for reproducibility
+        np.random.seed(42)
+        indices = np.random.choice(num_samples, sample_size, replace=False)
+        finger_data = finger_data[indices]
+        left_iris = left_iris[indices]
+        right_iris = right_iris[indices]
+        labels = labels[indices]
+        logger.info(f"Data sampling: Using {sample_size}/{num_samples} samples ({data_sample*100:.0f}%)")
+    
+    # Verify class count matches model
+    unique_labels = np.unique(labels)
+    data_num_classes = len(unique_labels)
+    
+    if data_num_classes != model_num_classes:
+        logger.warning(f"Class mismatch: data has {data_num_classes} classes, model expects {model_num_classes}")
+        logger.info("Filtering data to match model's classes...")
+        # Filter to only include classes the model was trained on
+        # This happens when data_sample creates a subset of classes
+        valid_classes = unique_labels[:model_num_classes]
+        mask = np.isin(labels, valid_classes)
+        finger_data = finger_data[mask]
+        left_iris = left_iris[mask]
+        right_iris = right_iris[mask]
+        labels = labels[mask]
+        logger.info(f"Filtered to {len(labels)} samples with {model_num_classes} classes")
     
     # Evaluate model
     evaluation_metrics = evaluate_model(

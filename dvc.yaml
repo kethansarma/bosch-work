@@ -1,27 +1,23 @@
 stages:
   # Stage 1: Data Processing
   process_data:
-    cmd: python entry.py --stage process_data --env ${active_env}
+    cmd: python entry.py --stage process_data --env dev
     deps:
       - entry.py
       - config/config.py
       - src/data/dataset.py
       - data/raw
-    params:
-      - active_env
     outs:
       - data/processed
 
   # Stage 2: Feature Extraction
   extract_features:
-    cmd: python entry.py --stage extract_features --env ${active_env}
+    cmd: python entry.py --stage extract_features --env dev
     deps:
       - entry.py
       - config/config.py
       - src/features/feature_extractor.py
       - data/processed
-    params:
-      - active_env
     outs:
       - features/training_features.pkl
     metrics:
@@ -30,19 +26,13 @@ stages:
 
   # Stage 3: Model Training
   train:
-    cmd: python entry.py --stage train --env ${active_env}
+    cmd: python entry.py --stage train --env dev
     deps:
       - entry.py
       - config/config.py
       - src/model/train.py
       - src/model/model_tf.py
       - features/training_features.pkl
-    params:
-      - active_env
-      - train.batch_size
-      - train.epochs
-      - train.learning_rate
-      - train.validation_split
     outs:
       - models/multimodal_model.h5
     metrics:
@@ -55,15 +45,13 @@ stages:
 
   # Stage 4: Model Evaluation
   evaluate:
-    cmd: python entry.py --stage evaluate --env ${active_env}
+    cmd: python entry.py --stage evaluate --env dev
     deps:
       - entry.py
       - config/config.py
       - src/model/evaluate.py
       - models/multimodal_model.h5
       - features/training_features.pkl
-    params:
-      - active_env
     metrics:
       - reports/evaluation_metrics.json:
           cache: false

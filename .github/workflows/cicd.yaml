@@ -29,11 +29,11 @@ jobs:
       
       - name: Pull DVC data (sample)
         run: |
-          dvc pull data/processed.dvc
+          dvc pull
       
       - name: Run Dev Pipeline
         run: |
-          python pipelines/run_pipeline.py --env dev --push
+          dvc repro --force --params active_env=dev
 
   staging:
     runs-on: ubuntu-latest

@@ -4,6 +4,7 @@
 /logs/
 /trails
 /features/
+/reports/
 
 # Mac OS-specific storage files
 .DS_Store
