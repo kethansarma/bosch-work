@@ -1,0 +1,53 @@
+[project]
+name = "bosch_mlops"
+version = "0.0.1"
+description = "end to end mlops"
+authors = [
+  { name = "kethansarma" },
+]
+
+readme = "README.md"
+classifiers = [
+    "Programming Language :: Python :: 3",
+    
+]
+dependencies = [
+    "black",
+    "dvc[s3]>=3.65.0",
+    "flake8",
+    "ipykernel>=7.2.0",
+    "isort",
+    "loguru",
+    "matplotlib>=3.10.8",
+    "numpy>=2.2.6",
+    "pandas>=2.3.3",
+    "pathspec>=0.12.1",
+    "pip",
+    "pytest",
+    "python-dotenv",
+    "pyyaml>=6.0.3",
+    "scikit-learn>=1.7.2",
+    "seaborn>=0.13.2",
+    "tensorflow>=2.20.0",
+    "torch>=2.10.0",
+    "torchvision>=0.25.0",
+    "tqdm",
+    "typer",
+]
+requires-python = "~=3.10.0"
+
+[tool.black]
+line-length = 99
+include = '\.pyi?$'
+exclude = '''
+/(
+    \.git
+  | \.venv
+)/
+'''
+
+[tool.isort]
+profile = "black"
+force_sort_within_sections = true
+
+

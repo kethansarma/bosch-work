@@ -1,0 +1,20 @@
+active_env: dev
+# Training parameters
+train:
+  batch_size: 32
+  epochs: 50
+  learning_rate: 0.001
+  validation_split: 0.2
+
+# Environment-specific overrides
+environments:
+  dev:
+    data_sample: 0.2
+    epochs: 10
+    validation_split: 0.2
+  staging:
+    data_sample: 1.0
+    epochs: 30
+  prod:
+    data_sample: 1.0
+    epochs: 50

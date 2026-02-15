@@ -1,0 +1,130 @@
+schema: '2.0'
+stages:
+  process_data:
+    cmd: python entry.py --stage process_data
+    deps:
+    - path: config/config.py
+      hash: md5
+      md5: 93a0c73a420a2cd3eedf87d4d2854c14
+      size: 2344
+    - path: data/raw
+      hash: md5
+      md5: 536132810c4622f8e322cd112833f266.dir
+      size: 121608964
+      nfiles: 1081
+    - path: entry.py
+      hash: md5
+      md5: 2992ef3d6ab8da85868333c0fb8c8e8d
+      size: 13774
+    - path: src/data/dataset.py
+      hash: md5
+      md5: 24262381375afe001444840f04f88c50
+      size: 5901
+    outs:
+    - path: data/processed
+      hash: md5
+      md5: 2fbe12b61e70562fb44f51ed3218da1a.dir
+      size: 10322665
+      nfiles: 1
+  extract_features:
+    cmd: python entry.py --stage extract_features
+    deps:
+    - path: config/config.py
+      hash: md5
+      md5: 93a0c73a420a2cd3eedf87d4d2854c14
+      size: 2344
+    - path: data/processed
+      hash: md5
+      md5: 2fbe12b61e70562fb44f51ed3218da1a.dir
+      size: 10322665
+      nfiles: 1
+    - path: entry.py
+      hash: md5
+      md5: 2992ef3d6ab8da85868333c0fb8c8e8d
+      size: 13774
+    - path: src/features/feature_extractor.py
+      hash: md5
+      md5: 8f2337641c81af3f4ec31f5e52b0595c
+      size: 7051
+    outs:
+    - path: features/feature_stats.json
+      hash: md5
+      md5: b2d3bc107e5702820debbeb377b3488d
+      size: 259
+    - path: features/training_features.pkl
+      hash: md5
+      md5: 90f3fbfbbc61ac210373a38aa4f4567e
+      size: 10322924
+  train:
+    cmd: python entry.py --stage train
+    deps:
+    - path: config/config.py
+      hash: md5
+      md5: 93a0c73a420a2cd3eedf87d4d2854c14
+      size: 2344
+    - path: entry.py
+      hash: md5
+      md5: 2992ef3d6ab8da85868333c0fb8c8e8d
+      size: 13774
+    - path: features/training_features.pkl
+      hash: md5
+      md5: 90f3fbfbbc61ac210373a38aa4f4567e
+      size: 10322924
+    - path: src/model/model_tf.py
+      hash: md5
+      md5: 4629ffc34d9e07a80bed94d82acbff77
+      size: 3472
+    - path: src/model/train.py
+      hash: md5
+      md5: 751e463799fb9d3b7aa4c6fe099e7d49
+      size: 4042
+    params:
+      params.yaml:
+        train.batch_size: 32
+        train.epochs: 50
+        train.learning_rate: 0.001
+    outs:
+    - path: models/multimodal_model.h5
+      hash: md5
+      md5: 0c1aba9b230eb208110c7a95d87df4bd
+      size: 11612088
+    - path: reports/metrics.json
+      hash: md5
+      md5: f4a56f6fc1b84561f27f8e14ed71cb2e
+      size: 198
+    - path: reports/training_history.csv
+      hash: md5
+      md5: d0764d5fd5cf1cb8a899d1c33706ed9d
+      size: 2074
+  evaluate:
+    cmd: python entry.py --stage evaluate
+    deps:
+    - path: config/config.py
+      hash: md5
+      md5: 93a0c73a420a2cd3eedf87d4d2854c14
+      size: 2344
+    - path: entry.py
+      hash: md5
+      md5: 2992ef3d6ab8da85868333c0fb8c8e8d
+      size: 13774
+    - path: features/training_features.pkl
+      hash: md5
+      md5: 90f3fbfbbc61ac210373a38aa4f4567e
+      size: 10322924
+    - path: models/multimodal_model.h5
+      hash: md5
+      md5: 0c1aba9b230eb208110c7a95d87df4bd
+      size: 11612088
+    - path: src/model/evaluate.py
+      hash: md5
+      md5: b43b4143e7fc42c50c74030ea179564b
+      size: 4842
+    outs:
+    - path: reports/confusion_matrix.png
+      hash: md5
+      md5: b4a0c1efaf07ec1ddb07be247a532e2e
+      size: 127147
+    - path: reports/evaluation_metrics.json
+      hash: md5
+      md5: 6963478805cf30460d9703d7f88b7181
+      size: 92
